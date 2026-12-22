@@ -1,3 +1,4 @@
+import { useToast } from '../../components/ToastProvider';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { supabase } from '../../lib/supabase';
 import { SendTicketEmail } from '../mail/SendTicketEmail';
@@ -9,6 +10,7 @@ export function TicketActions({ ticket, action, onClose, onChanged, onPendingCha
   ticket: { id: string; full_name: string; type_name: string }; action: 'void' | 'reissue';
   onClose: () => void; onChanged: () => void; onPendingChange: (value: boolean) => void;
 }) {
+  const notify = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [pending, setPending] = useState<Pending | null>(null);
@@ -51,7 +53,7 @@ export function TicketActions({ ticket, action, onClose, onChanged, onPendingCha
         return;
       }
       if (data !== ticket.id) { setError('Respuesta inesperada. Reintente la misma solicitud para confirmar el cambio.'); return; }
-      setQr(request.qr); setToken(request.args.p_new_token); setAutomaticEmail(request.sendEmail); setSuccess(true); setPending(null); onChanged();
+      setQr(request.qr); setToken(request.args.p_new_token); setAutomaticEmail(request.sendEmail); setSuccess(true); setPending(null); notify(action === 'void' ? 'Entrada anulada.' : 'Entrada reemitida. Guarde el nuevo QR.'); onChanged();
     } catch { setError('No se pudo confirmar el cambio. Reintente la misma solicitud antes de entregar un QR.'); }
     finally { lock.current = false; setBusy(false); }
   }

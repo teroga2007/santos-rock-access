@@ -7,3 +7,5 @@ export function pricing(type?: Partial<TicketPrice>) {
   const transport = known ? Number(type.transport_price_crc || 0) : 0;
   return { known, admission, transport, total: admission + transport, paid: admission + transport > 0 };
 }
+
+export const isNonAdmission = (type?: Partial<TicketPrice>) => type?.category === 'merch' || type?.category === 'parking';

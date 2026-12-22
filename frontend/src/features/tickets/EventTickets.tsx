@@ -1,12 +1,13 @@
+import { useToast } from '../../components/ToastProvider';
 import { ListPagination, useDebouncedSearch } from '../../components/ListPagination';
 import { preparePurchaseQr, type PurchaseQr } from './purchaseQr';
 import { EmailDeliveryChoice } from '../mail/EmailDeliveryChoice';
 import { SortHeader, type SortState } from '../../components/tableSort';
-import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { supabase } from '../../lib/supabase';
 import { SendTicketEmail } from '../mail/SendTicketEmail';
 import { TicketTypePrices } from './TicketTypePrices';
-import { crc, pricing, type PricedTicketType } from './ticketPricing';
+import { crc, pricing, isNonAdmission, type PricedTicketType } from './ticketPricing';
 const EventEmailQueue = lazy(() => import('../mail/EventEmailQueue').then(module => ({ default: module.EventEmailQueue })));
 const TicketActions = lazy(() => import('./TicketActions').then(module => ({ default: module.TicketActions })));
 const TicketImport = lazy(() => import('./TicketImport').then(module => ({ default: module.TicketImport })));
@@ -28,13 +29,15 @@ function errorText(code: string) {
 }
 
 export function EventTickets({ eventId, organizationId, userId, eventStatus, refreshKey = 0, onPendingChange, onChanged }: { eventId: string; organizationId: string; userId: string; eventStatus: string; refreshKey?: number; onPendingChange?: (value: boolean) => void; onChanged?: () => void }) {
+  const notify = useToast();
+  const formId = useId();
   const [permission, setPermission] = useState<'admin' | 'supervisor' | null>(null);
   const [types, setTypes] = useState<TicketType[]>([]);
+  const accessTypes = types.filter(type => !isNonAdmission(type));
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [message, setMessage] = useState('');
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState(20);
@@ -57,12 +60,15 @@ export function EventTickets({ eventId, organizationId, userId, eventStatus, ref
   const [emailPending, setEmailPending] = useState(false);
   const [selectedType, setSelectedType] = useState('');
   const [pricesPending, setPricesPending] = useState(false);
-  const selectedPrice = pricing(types.find(t => t.id === (selectedType || types[0]?.id)));
+  const selectedPrice = pricing(accessTypes.find(t => t.id === (selectedType || accessTypes[0]?.id)));
   const effectiveSource = (selectedPrice.paid && source === 'complimentary') || (selectedPrice.transport > 0 && source === 'door') ? 'sinpe' : source;
   useEffect(() => { setPaymentConfirmed(false); }, [quantity, selectedType, effectiveSource, selectedPrice.admission, selectedPrice.transport]);
   const [pending, setPending] = useState<Pending | null>(null);
   const inFlight = useRef(false);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const buyerInput = useRef<HTMLInputElement>(null);
   const [result, setResult] = useState<{ id: string; qr: string; name: string; token: string; email: string | null; sendEmail: boolean; entries: (PurchaseQr & { id: string })[]; url: string | null } | null>(null);
+  useEffect(() => { if (result) { resultHeading.current?.focus(); resultHeading.current?.scrollIntoView({ block: 'nearest' }); } }, [result?.id]);
   const [saved, setSaved] = useState(false);
   const [view, setView] = useState('list');
   const [action, setAction] = useState<{ ticket: Ticket; action: 'void' | 'reissue' } | null>(null);
@@ -102,7 +108,7 @@ export function EventTickets({ eventId, organizationId, userId, eventStatus, ref
     ]).then(([typeResult, ticketResult]) => {
       if (!active) return;
       if (typeResult.error || ticketResult.error || !Array.isArray(ticketResult.data?.items) || !Number.isSafeInteger(ticketResult.data?.total)) { setError('No se pudo consultar el listado. Actualice para reintentar.'); setTickets([]); setTotal(null); setLoading(false); return; }
-      setTypes(typeResult.data || []); setSelectedType(current => typeResult.data?.some(type => type.id === current) ? current : '');
+      setTypes(typeResult.data || []); setSelectedType(current => typeResult.data?.some(type => type.id === current && !isNonAdmission(type)) ? current : '');
       const lastPage = Math.max(0, Math.ceil(ticketResult.data.total / pageSize) - 1);
       if (page > lastPage) { setPage(lastPage); return; }
       setTickets(ticketResult.data.items); setTotal(ticketResult.data.total); setTotalAll(ticketResult.data.total_all); setLoading(false);
@@ -118,7 +124,7 @@ export function EventTickets({ eventId, organizationId, userId, eventStatus, ref
 
   async function send(request: Pending) {
     if (!supabase || inFlight.current) return;
-    inFlight.current = true; setBusy(true); setError(''); setMessage('');
+    inFlight.current = true; setBusy(true); setError('');
     try {
       const { data, error } = await supabase.rpc('issue_ticket_purchases', { p_event_id: eventId, p_type_id: request.args.p_type_id, p_request_id: request.args.p_request_id, p_rows: [{ name: request.args.p_full_name, email: request.args.p_email, quantity: request.entries.length, tokens: request.entries.map(entry => entry.token) }], p_source: request.args.p_source, p_expected_price_crc: request.args.p_expected_price_crc, p_expected_transport_crc: request.args.p_expected_transport_crc, p_payment_confirmed: request.args.p_payment_confirmed, p_import: false });
       if (error) {
@@ -129,6 +135,7 @@ export function EventTickets({ eventId, organizationId, userId, eventStatus, ref
       }
       if (!Array.isArray(data?.tickets) || data.tickets.length !== request.entries.length || data.tickets.some((ticket: { ticket_id?: string }) => typeof ticket.ticket_id !== 'string')) { setError('Respuesta inesperada. Reintente la misma solicitud para confirmar la emisión.'); return; }
       setResult({ entries: request.entries.map((entry, i) => ({ ...entry, id: data.tickets[i].ticket_id })), url: request.url, id: data.tickets[0].ticket_id, qr: request.qr, name: request.args.p_full_name, token: request.args.p_token, email: request.args.p_email, sendEmail: request.sendEmail }); setSaved(false); setPending(null);
+      notify(request.entries.length === 1 ? 'Entrada emitida. Guarde su QR.' : `${request.entries.length} entradas emitidas. Guarde sus QR.`);
       setPage(0); setRevision(v => v + 1); onChanged?.();
     } catch { setError('No se pudo confirmar la emisión. Reintente esta misma solicitud; no se emitirá una segunda entrada.'); }
     finally { inFlight.current = false; setBusy(false); }
@@ -151,27 +158,27 @@ export function EventTickets({ eventId, organizationId, userId, eventStatus, ref
   }
 
   if (!permission) return error ? <p className="notice" role="alert">{error}</p> : null;
-  return <section className="details-panel ticket-panel" aria-label="Entradas y acreditaciones"><h2>Entradas y acreditaciones</h2>
+  return <section className="details-panel ticket-panel" aria-label="Entradas y acreditaciones"><h2>Entradas</h2>
 
-    {error && <p className="notice" role="alert">{error}</p>}{message && <p role="status" className="created-message">{message}</p>}
-    <nav className="ticket-nav" aria-label="Herramientas de entradas">{(permission === 'admin' ? [['list', 'Listado'], ...(!closed ? [['issue', 'Emitir entrada'], ['import', 'Importar CSV'], ['types', 'Tipos de entrada']] : []), ['mail', 'Correos']] : [['list', 'Listado']]).map(([id, label]) => <button className="btn quiet" key={id} aria-current={view === id ? 'page' : undefined} disabled={view !== id && (busy || !!pending || (!!result && !saved) || actionPending || importPending || pricesPending || emailPending || !!action)} onClick={() => setView(id)}>{label}</button>)}</nav>
+    {error && <p className="notice" role="alert">{error}</p>}
+    <nav className="ticket-nav" aria-label="Herramientas de entradas">{(permission === 'admin' ? [['list', 'Listado'], ...(!closed ? [['issue', 'Emitir entradas'], ['import', 'Importar CSV'], ['types', 'Tipos y precios']] : []), ['mail', 'Correos']] : [['list', 'Listado']]).map(([id, label]) => <button className="btn quiet" key={id} aria-current={view === id ? 'page' : undefined} disabled={view !== id && (busy || !!pending || (!!result && !saved) || actionPending || importPending || pricesPending || emailPending || !!action)} onClick={() => setView(id)}>{label}</button>)}</nav>
     {permission === 'admin' && view === 'mail' && <Suspense fallback={<p role="status">Cargando cola de correo…</p>}><EventEmailQueue eventId={eventId}/></Suspense>}
     {permission === 'admin' && !closed && <>
-      <div hidden={view !== 'import'}><Suspense fallback={<p role="status">Cargando importación CSV…</p>}><TicketImport eventId={eventId} types={types} disabled={busy || loading || !!pending || !!action || (!!result && !saved)} onProtectedChange={setImportPending} onChanged={() => { setRevision(v => v + 1); onChanged?.(); }}/></Suspense></div>
+      <div hidden={view !== 'import'}><Suspense fallback={<p role="status">Cargando importación CSV…</p>}><TicketImport eventId={eventId} types={accessTypes} disabled={busy || loading || !!pending || !!action || (!!result && !saved)} onProtectedChange={setImportPending} onChanged={() => { setRevision(v => v + 1); onChanged?.(); }}/></Suspense></div>
       <div hidden={view !== 'types'}><TicketTypePrices eventId={eventId} types={types} disabled={busy || loading || !!pending || !!action || importPending || (!!result && !saved)} onPendingChange={setPricesPending} onChanged={() => { setRevision(v => v + 1); onChanged?.(); }}/></div>
       <div hidden={view !== 'issue'}>{result ? <div className="issued-ticket">
-        <h3>{result.entries.length === 1 ? 'Entrada emitida' : result.entries.length + ' entradas emitidas'}</h3><p>{result.name}</p>
+        <h3 ref={resultHeading} tabIndex={-1}>{result.entries.length === 1 ? 'Entrada emitida' : result.entries.length + ' entradas emitidas'}</h3><p>{result.name}</p>
         <div className="purchase-qrs">{result.entries.map((entry, i) => <figure key={entry.id}><img src={entry.qr} alt={`Código QR de entrada ${i + 1}`} width={200} height={200}/><figcaption>Entrada {i + 1} de {result.entries.length}</figcaption></figure>)}</div>
-        <p className="ticket-id">{result.id}</p>
+        <details className="receipt-reference"><summary>Referencia de la entrada</summary><code>{result.id}</code></details>
         <a className="btn primary download-qr" href={result.url || result.qr} download={`santos-rock-${result.id}.${result.url ? 'zip' : 'png'}`}>{result.url ? 'Descargar todos los QR (ZIP)' : 'Descargar QR'}</a>
         <p>{result.entries.length === 1 ? 'Guarde el QR antes de salir.' : 'Guarde el ZIP antes de salir y entregue un QR diferente a cada acompañante.'}</p>
         {result.email ? <SendTicketEmail items={result.entries.map(entry => ({ ticket_id: entry.id, token: entry.token, recipient: result.email }))} autoQueue={result.sendEmail} onPendingChange={setEmailPending}/> : <p>No se indicó correo del titular. Puede entregar el QR descargado manualmente.</p>}
         <label className="saved-check"><input type="checkbox" checked={saved} onChange={e => setSaved(e.target.checked)}/> {result.entries.length === 1 ? 'Confirmo que guardé el QR' : 'Confirmo que guardé todos los QR'}</label>
-        <button className="btn quiet" disabled={!saved || emailPending} onClick={() => { if (qrUrl.current) URL.revokeObjectURL(qrUrl.current); qrUrl.current = null; setResult(null); setQuantity(1); setEmailDraft(''); setSendEmail(false); }}>Emitir otra entrada</button>
+        <button className="btn quiet" disabled={!saved || emailPending} onClick={() => { if (qrUrl.current) URL.revokeObjectURL(qrUrl.current); qrUrl.current = null; setResult(null); setQuantity(1); setEmailDraft(''); setSendEmail(false); requestAnimationFrame(() => buyerInput.current?.focus()); }}>Emitir otra entrada</button>
       </div>
       : pending ? <div className="notice"><p>La solicitud está pendiente de confirmación. Conserve esta pantalla abierta.</p><button className="btn quiet" disabled={busy} onClick={() => send(pending)}>{busy ? 'Confirmando…' : 'Reintentar la misma emisión'}</button></div>
-      : types.length > 0 && <form onSubmit={issue} className="issue-form"><h3>Emitir entradas</h3><fieldset disabled={busy || loading || !!action || importPending}><label>Tipo<select name="type" value={selectedType || types[0]?.id || ''} onChange={e => setSelectedType(e.target.value)} required>{types.map(type => <option key={type.id} value={type.id}>{type.name} · {pricing(type).known ? crc(pricing(type).total) : 'Sin precio registrado'}</option>)}</select></label><label>Cantidad de entradas<input type="number" min={1} max={100} step={1} value={quantity} onChange={e => setQuantity(Number(e.target.value))} required/></label><PriceBreakdown price={selectedPrice} quantity={quantity}/><label>Nombre del titular<input name="holder" required minLength={2} maxLength={160}/></label><label>Correo (opcional)<input name="email" type="email" maxLength={254} value={emailDraft} onChange={e => { setEmailDraft(e.target.value); setSendEmail(false); }}/></label>{emailDraft.trim() && <EmailDeliveryChoice recipients={[emailDraft.trim()]} checked={sendEmail} onChange={setSendEmail}/>}<label>Origen<select value={effectiveSource} onChange={e => setSource(e.target.value)}>{Object.entries(sources).filter(([value]) => !['door', 'ticketera'].includes(value)).map(([value, name]) => <option key={value} value={value} disabled={(value === 'complimentary' && selectedPrice.paid) || (value === 'door' && selectedPrice.transport > 0)}>{name}</option>)}</select></label>{(effectiveSource === 'sinpe' || effectiveSource === 'door' || selectedPrice.paid) && <><label className="saved-check"><input type="checkbox" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} required/> Verifiqué el pago antes de emitir esta entrada</label></>}<button className="btn primary">{busy ? 'Emitiendo…' : quantity === 1 ? 'Emitir entrada y generar QR' : `Emitir ${quantity} entradas y generar QR`}</button></fieldset></form>}
-      {!loading && !types.length && <p>Para emitir entradas, agregue primero un tipo en «Tipos de entrada».</p>}</div>
+      : accessTypes.length > 0 && <form onSubmit={issue} className="issue-form"><h3>Emitir entradas</h3><p className="field-help">Registre una compra previa o un acceso gratuito. Para cobrar en el momento, use Ventas.</p><fieldset disabled={busy || loading || !!action || importPending}><label>Tipo<select name="type" value={selectedType || accessTypes[0]?.id || ''} onChange={e => setSelectedType(e.target.value)} required>{accessTypes.map(type => <option key={type.id} value={type.id}>{type.name} · {pricing(type).known ? crc(pricing(type).total) : 'Sin precio registrado'}</option>)}</select></label><label>Cantidad de entradas<input aria-describedby={formId + '-quantity-help'} type="number" inputMode="numeric" min={1} max={100} step={1} value={quantity} onChange={e => setQuantity(Number(e.target.value))} required/></label><p id={formId + '-quantity-help'} className="field-help">Cada persona necesita una entrada. Se genera un QR diferente para cada una.</p><PriceBreakdown price={selectedPrice} quantity={quantity}/><label>Nombre del comprador<input ref={buyerInput} name="holder" placeholder="Ej. Ana Rodríguez" autoComplete="name" aria-describedby={formId + '-buyer-help'} required minLength={2} maxLength={160}/></label><p id={formId + '-buyer-help'} className="field-help">Las entradas quedarán a nombre de esta persona.</p><label>Correo (opcional)<input name="email" aria-describedby={formId + '-email-help'} type="email" placeholder="correo@ejemplo.com" autoComplete="email" maxLength={254} value={emailDraft} onChange={e => { setEmailDraft(e.target.value); setSendEmail(false); }}/></label><p id={formId + '-email-help'} className="field-help">El envío por correo es opcional; también puede descargar las entradas.</p>{emailDraft.trim() && <EmailDeliveryChoice label="Enviar entradas por correo" recipients={[emailDraft.trim()]} checked={sendEmail} onChange={setSendEmail}/>}<label>Origen<select value={effectiveSource} onChange={e => setSource(e.target.value)}>{Object.entries(sources).filter(([value]) => !['door', 'ticketera'].includes(value)).map(([value, name]) => <option key={value} value={value} disabled={(value === 'complimentary' && selectedPrice.paid) || (value === 'door' && selectedPrice.transport > 0)}>{name}</option>)}</select></label>{(effectiveSource === 'sinpe' || effectiveSource === 'door' || selectedPrice.paid) && <><label className="saved-check"><input type="checkbox" checked={paymentConfirmed} onChange={e => setPaymentConfirmed(e.target.checked)} required/> Pago verificado</label></>}<button className="btn primary">{busy ? 'Emitiendo…' : quantity === 1 ? 'Emitir entrada' : `Emitir ${quantity} entradas`}</button></fieldset></form>}
+      {!loading && !accessTypes.length && <p>Agregue un tipo de acceso para emitir entradas. Los productos y el parqueo se registran en Ventas.</p>}</div>
     </>}
     {loading && tickets.length > 0 && <p role="status">Actualizando entradas…</p>}
     {closed && <p>Este evento está cerrado o cancelado; no admite nuevas emisiones.</p>}

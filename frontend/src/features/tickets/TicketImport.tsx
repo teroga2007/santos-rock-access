@@ -1,3 +1,4 @@
+import { useToast } from '../../components/ToastProvider';
 import { EmailDeliveryChoice } from '../mail/EmailDeliveryChoice';
 import { SortHeader, useTableSort } from '../../components/tableSort';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -13,6 +14,7 @@ export function TicketImport({ eventId, types, disabled, onProtectedChange, onCh
   eventId: string; types: PricedTicketType[]; disabled: boolean;
   onProtectedChange: (value: boolean) => void; onChanged: () => void;
 }) {
+  const notify = useToast();
   const [text, setText] = useState('');
   const [filename, setFilename] = useState('');
   const [source, setSource] = useState('sinpe');
@@ -71,7 +73,7 @@ export function TicketImport({ eventId, types, disabled, onProtectedChange, onCh
         return;
       }
       if (!Array.isArray(data?.tickets) || data.tickets.length !== request.count) { setError('Respuesta inesperada. Reintente el mismo lote para confirmar el resultado.'); return; }
-      setResult({ ...request, tickets: data.tickets }); setPending(null); setSaved(false); onChanged();
+      setResult({ ...request, tickets: data.tickets }); setPending(null); setSaved(false); notify(`${request.count} entradas importadas. Guarde el ZIP.`); onChanged();
     } catch { setError('Sin confirmación del servidor. No entregue los QR todavía; reintente el mismo lote.'); }
     finally { lock.current = false; setBusy(false); setProgress(''); }
   }

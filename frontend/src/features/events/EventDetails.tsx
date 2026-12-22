@@ -19,7 +19,7 @@ function date(value: string, timezone: string) {
 const sections = [
   { id: 'overview' as const, label: 'Resumen', icon: LayoutDashboard },
   { id: 'entry' as const, label: 'Ingreso', icon: ScanLine },
-  { id: 'door' as const, label: 'Venta en puerta', icon: Banknote },
+  { id: 'door' as const, label: 'Ventas', icon: Banknote },
   { id: 'tickets' as const, label: 'Entradas', icon: Ticket },
   { id: 'finances' as const, label: 'Finanzas', icon: ChartNoAxesCombined },
   { id: 'team' as const, label: 'Equipo', icon: Users },
@@ -86,12 +86,12 @@ export function EventDetails({ eventId, userId }: { eventId: string; userId: str
       <div className="dashboard-heading"><h1 ref={heading} tabIndex={-1}>{event.name}</h1><span className={'status-badge status-' + event.status}>{statuses[event.status] || event.status}</span></div>
       <div className="event-meta"><span><CalendarDays size={16}/>{date(event.starts_at, event.timezone)}</span><span><MapPin size={16}/>{event.venue || 'Lugar por definir'}</span><span className="role">{access.label}</span></div>
       <nav className="event-nav" aria-label="Secciones del evento">{sections.filter(item => access.sections.includes(item.id)).map(item => <button key={item.id} type="button" aria-current={section === item.id ? 'page' : undefined} aria-controls={'section-' + item.id} disabled={navigationBlocked && section !== item.id} onClick={() => navigate(item.id)}><item.icon size={18}/>{item.label}</button>)}</nav>
-      {navigationBlocked && <p className="notice" role="status">{deletePending ? 'Eliminando el evento de prueba…' : ticketPending || doorPending ? 'Complete la operación pendiente y guarde los QR antes de salir de esta sección.' : scanPending ? 'Espere la confirmación de la lectura antes de continuar.' : teamPending ? 'Guardando los cambios del equipo…' : 'Confirme o cancele el cambio de estado para continuar.'}</p>}
+      {navigationBlocked && <p className="notice" role="status">{deletePending ? 'Eliminando el evento de prueba…' : ticketPending || doorPending ? 'Complete la operación pendiente antes de salir de esta sección.' : scanPending ? 'Espere la confirmación de la lectura antes de continuar.' : teamPending ? 'Guardando los cambios del equipo…' : 'Confirme o cancele el cambio de estado para continuar.'}</p>}
       <div id="section-overview" hidden={section !== 'overview'}>{section === 'overview' && <>
         {access.admin && <EventStatus eventId={event.id} organizationId={event.organization_id} userId={userId} status={event.status} blocked={scanPending || ticketPending} onPendingChange={setStatusPending} onChanged={status => setEvent(value => value ? { ...value, status } : value)}/>}
         <div className="quick-actions">
           {access.scanner && <button className="quick-action" disabled={navigationBlocked} onClick={() => navigate('entry')}><ScanLine size={24}/><span><strong>Control de ingreso</strong><small>{event.status === 'live' ? 'Escanear una entrada' : 'Consultar el ingreso'}</small></span><ArrowRight size={18}/></button>}
-          {access.admin && <button className="quick-action" disabled={navigationBlocked} onClick={() => navigate('door')}><Banknote size={24}/><span><strong>Venta en puerta</strong><small>Registrar pago y emitir una entrada</small></span><ArrowRight size={18}/></button>}
+          {access.admin && <button className="quick-action" disabled={navigationBlocked} onClick={() => navigate('door')}><Banknote size={24}/><span><strong>Ventas</strong><small>Registrar entradas, merch o parqueo</small></span><ArrowRight size={18}/></button>}
           {access.supervisor && <button className="quick-action" disabled={navigationBlocked} onClick={() => navigate('tickets')}><Ticket size={24}/><span><strong>Entradas</strong><small>{access.admin ? 'Emitir y administrar' : 'Consultar entradas'}</small></span><ArrowRight size={18}/></button>}
           {access.finances && <button className="quick-action" disabled={navigationBlocked} onClick={() => navigate('finances')}><ChartNoAxesCombined size={24}/><span><strong>Finanzas</strong><small>Ingresos y totales por tipo</small></span><ArrowRight size={18}/></button>}
         </div>
@@ -100,7 +100,7 @@ export function EventDetails({ eventId, userId }: { eventId: string; userId: str
       </>}</div>
       <div id="section-entry" hidden={section !== 'entry'}>{section === 'entry' && access.scanner && <Suspense fallback={<p role="status">Cargando ingreso…</p>}><EventScanner eventId={event.id} eventStatus={event.status} onRedeemed={() => setTicketRevision(v => v + 1)} onPendingChange={setScanPending}/></Suspense>}</div>
       <div id="section-tickets" hidden={section !== 'tickets'}>{ticketsVisited && access.supervisor && <EventTickets eventId={event.id} organizationId={event.organization_id} userId={userId} eventStatus={event.status} refreshKey={ticketRevision} onPendingChange={setTicketPending} onChanged={() => setTicketRevision(v => v + 1)}/>}</div>
-      <div id="section-door" hidden={section !== 'door'}>{doorVisited && access.admin && <Suspense fallback={<p role="status">Cargando venta en puerta…</p>}><DoorSales eventId={event.id} eventStatus={event.status} onPendingChange={setDoorPending} onChanged={() => setTicketRevision(value => value + 1)}/></Suspense>}</div>
+      <div id="section-door" hidden={section !== 'door'}>{doorVisited && access.admin && <Suspense fallback={<p role="status">Cargando venta en puerta…</p>}><DoorSales eventId={event.id} eventStatus={event.status} refreshKey={ticketRevision} onPendingChange={setDoorPending} onChanged={() => setTicketRevision(value => value + 1)}/></Suspense>}</div>
       <div id="section-finances" hidden={section !== 'finances'}>{section === 'finances' && access.finances && <Suspense fallback={<p role="status">Cargando finanzas…</p>}><EventFinances eventId={event.id}/></Suspense>}</div>
       <div id="section-team" hidden={section !== 'team'}>{teamVisited && access.organizationAdmin && <section className="details-panel"><h2>Equipo del evento</h2><EventTeam eventId={event.id} organizationId={event.organization_id} userId={userId} expanded onPendingChange={setTeamPending}/></section>}</div>
       {section === 'overview' && access.owner && <DeleteTestEvent eventId={event.id} eventName={event.name} blocked={scanPending || ticketPending || statusPending || teamPending} onPendingChange={setDeletePending}/>}

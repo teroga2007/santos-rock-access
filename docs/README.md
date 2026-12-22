@@ -10,6 +10,8 @@ El [README principal](../README.md) describe la estructura y los comandos actual
 
 ## Funcionalidades
 
+- [Merch y parqueo sin QR](features/non-admission-sales.md)
+
 - [Búsqueda y paginación de listados](features/list-search-pagination.md)
 
 - [Compras por cantidad y correo agrupado](features/ticket-purchases.md)
@@ -35,6 +37,7 @@ El [README principal](../README.md) describe la estructura y los comandos actual
 
 ## Diseño
 
+- [Tipos, emisión y ventas](design/transaction-flows-ux.md)
 - [ui-review](design/ui-review.md)
 
 ## Informes

@@ -6,12 +6,14 @@ const organizationId = '33333333-3333-4333-8333-333333333333';
 const ticketId = '44444444-4444-4444-8444-444444444444';
 const event = { id: eventId, organization_id: organizationId, name: 'Encuentro Santos Rock', venue: 'Los Santos', starts_at: '2027-01-16T22:00:00Z', ends_at: null, timezone: 'America/Costa_Rica', status: 'live' };
 
-async function fixture(page: Page, role: string, options: { failPermissions?: boolean; uncertainIssue?: boolean; priced?: boolean; financeError?: boolean; emptyFinance?: boolean; deleteError?: boolean; door?: boolean; uncertainDoor?: boolean; staleDoor?: boolean; typeInUse?: boolean; manyTickets?: boolean; listCount?: number; listError?: boolean; mailEnabled?: boolean; mailUnavailable?: boolean; mailFailureOnce?: boolean; mailStatus?: string; mailGate?: Promise<void> } = {}) {
+async function fixture(page: Page, role: string, options: { failPermissions?: boolean; uncertainIssue?: boolean; priced?: boolean; financeError?: boolean; emptyFinance?: boolean; deleteError?: boolean; door?: boolean; uncertainDoor?: boolean; staleDoor?: boolean; typeInUse?: boolean; manyTickets?: boolean; listCount?: number; listError?: boolean; physical?: boolean; uncertainSale?: boolean; mailEnabled?: boolean; mailUnavailable?: boolean; mailFailureOnce?: boolean; mailStatus?: string; mailGate?: Promise<void> } = {}) {
   const writes: string[] = [];
   const redeemed = new Set<string>();
   let deleted = false;
   let doorCalls = 0;
   let doorPrice = 16000;
+  let physicalCalls = 0;
+  const physicalSales = new Map<string, Record<string, unknown>>();
   let typeDeleted = false;
   let mailPosts = 0;
   const ticketRecipients = new Map<string, string>();
@@ -47,11 +49,23 @@ async function fixture(page: Page, role: string, options: { failPermissions?: bo
     }
     if (path.endsWith('/event_members')) return respond(role === 'owner' ? [] : [{ user_id: userId, role }]);
     if (path.endsWith('/ticket_types') && typeDeleted) return respond([]);
-    if (path.endsWith('/ticket_types')) return respond(options.door ? [
+    if (path.endsWith('/ticket_types')) { const access = options.door ? [
       { id: 'door', name: 'Día del evento / puerta', capacity: 999, access_zone: 'general', price_crc: doorPrice, transport_price_crc: 0, category: 'admission' },
       { id: 'bundle', name: 'Fase 1 + transporte', price_crc: 10000, transport_price_crc: 7500, category: 'admission' },
       { id: 'staff', name: 'Staff', price_crc: 0, transport_price_crc: 0, category: 'accreditation' },
-    ] : [{ id: 'general', name: options.priced ? 'Fase 1 + transporte' : 'General', capacity: 999, access_zone: 'general', ...(options.priced ? { price_crc: 10000, transport_price_crc: 7500, category: 'admission' } : {}) }]);
+    ] : [{ id: 'general', name: options.priced ? 'Fase 1 + transporte' : 'General', capacity: 999, access_zone: 'general', ...(options.priced ? { price_crc: 10000, transport_price_crc: 7500, category: 'admission' } : {}) }]; return respond([...access, ...(options.physical ? [{ id: 'merch', name: 'Camiseta festival', price_crc: 10000, transport_price_crc: 0, category: 'merch', access_zone: 'physical' }, { id: 'parking', name: 'Parqueo', price_crc: 3000, transport_price_crc: 0, category: 'parking', access_zone: 'physical' }] : [])]); }
+    if (path.endsWith('/rpc/record_event_sale')) {
+      const q = route.request().postDataJSON(); physicalCalls++; writes.push('sale');
+      if (options.uncertainSale && physicalCalls === 1) return respond({ code: '08006' }, 503);
+      if (!physicalSales.has(q.p_request_id)) physicalSales.set(q.p_request_id, { id: q.p_request_id, name: q.p_type_id === 'parking' ? 'Parqueo' : 'Camiseta festival', kind: q.p_type_id === 'parking' ? 'parking' : 'merch', quantity: q.p_quantity, total_crc: q.p_quantity * q.p_expected_price_crc, payment_method: q.p_payment_method, status: 'recorded', created_at: new Date().toISOString() });
+      return respond(physicalSales.get(q.p_request_id));
+    }
+    if (path.endsWith('/rpc/list_event_sales')) {
+      const q = route.request().postDataJSON(); const all = [...physicalSales.values()];
+      const filtered = all.filter(sale => !q.p_query || String(sale.name).toLowerCase().includes(q.p_query.toLowerCase()));
+      return respond({ items: filtered.slice(q.p_offset, q.p_offset + q.p_limit), total: filtered.length, total_all: all.length });
+    }
+    if (path.endsWith('/rpc/void_event_sale')) { const q = route.request().postDataJSON(); writes.push('void-sale'); const sale = physicalSales.get(q.p_sale_id); if (sale) sale.status = 'voided'; return respond(null); }
     if (path.endsWith('/rpc/save_ticket_type_prices')) { writes.push('price'); return respond('general'); }
     if (path.endsWith('/rpc/delete_ticket_type')) {
       if (options.typeInUse) return respond({ code: '23503' }, 409);
@@ -63,12 +77,12 @@ async function fixture(page: Page, role: string, options: { failPermissions?: bo
       const filtered = route.request().postDataJSON()?.p_source === 'sinpe';
       return respond({
         generated_at: '2026-11-03T18:00:00Z', currency: 'CRC',
-        totals: { gross_crc: options.emptyFinance ? 0 : filtered ? 17500 : 31000, admission_crc: options.emptyFinance ? 0 : filtered ? 10000 : 23500, transport_crc: options.emptyFinance ? 0 : 7500, sold: options.emptyFinance ? 0 : filtered ? 1 : 2, transport_count: options.emptyFinance ? 0 : 1, free: options.emptyFinance ? 0 : 1, without_amount: options.emptyFinance ? 0 : 2, issued: options.emptyFinance ? 0 : 5, admitted: 0, pending: options.emptyFinance ? 0 : 5, voided: 0, voided_paid: 0, unverified: 0, cancelled: 0, refunded: 0 },
-        breakdown: options.emptyFinance ? [] : [
+        totals: { gross_crc: (options.emptyFinance ? 0 : filtered ? 17500 : 31000) + (options.physical ? filtered ? 6000 : 26000 : 0), merch_crc: options.physical && !filtered ? 20000 : 0, parking_crc: options.physical ? 6000 : 0, merch_units: options.physical && !filtered ? 2 : 0, parking_units: options.physical ? 2 : 0, admission_crc: options.emptyFinance ? 0 : filtered ? 10000 : 23500, transport_crc: options.emptyFinance ? 0 : 7500, sold: options.emptyFinance ? 0 : filtered ? 1 : 2, transport_count: options.emptyFinance ? 0 : 1, free: options.emptyFinance ? 0 : 1, without_amount: options.emptyFinance ? 0 : 2, issued: options.emptyFinance ? 0 : 5, admitted: 0, pending: options.emptyFinance ? 0 : 5, voided: 0, voided_paid: 0, unverified: 0, cancelled: 0, refunded: 0 },
+        breakdown: [...options.emptyFinance ? [] : [
           { type_id: 'general', type_name: 'Fase 1 + transporte', kind: 'admission', source: 'sinpe', payment_status: 'verified', unit_price_crc: 10000, quantity: 1, gross_crc: 10000 },
           { type_id: 'general', type_name: 'Fase 1 + transporte', kind: 'transport', source: 'sinpe', payment_status: 'verified', unit_price_crc: 7500, quantity: 1, gross_crc: 7500 },
           ...filtered ? [] : [{ type_id: 'phase2', type_name: 'Fase 2', kind: 'admission', source: 'door', payment_status: 'verified', unit_price_crc: 13500, quantity: 1, gross_crc: 13500 }],
-        ],
+        ], ...(options.physical ? [{ type_id: 'merch', type_name: 'Camiseta festival', kind: 'merch', source: 'door', payment_status: 'verified', unit_price_crc: 10000, quantity: 2, gross_crc: 20000 }, { type_id: 'parking', type_name: 'Parqueo', kind: 'parking', source: 'sinpe', payment_status: 'verified', unit_price_crc: 3000, quantity: 2, gross_crc: 6000 }] : [])],
         sources: options.emptyFinance ? [] : [{ source: 'sinpe', sold: 1, admission_crc: 10000, transport_crc: 7500, gross_crc: 17500 }, ...filtered ? [] : [{ source: 'door', sold: 1, admission_crc: 13500, transport_crc: 0, gross_crc: 13500 }]],
         types: [{ id: 'general', name: 'Fase 1 + transporte' }, { id: 'phase2', name: 'Fase 2' }],
       });
@@ -132,13 +146,13 @@ test('owner sees task navigation and ticket drafts survive section changes', asy
   await fixture(page, 'owner');
   await page.goto('/events/' + eventId);
   const nav = page.getByRole('navigation', { name: 'Secciones del evento' });
-  await expect(nav.getByRole('button')).toHaveText(['Resumen', 'Ingreso', 'Venta en puerta', 'Entradas', 'Finanzas', 'Equipo']);
+  await expect(nav.getByRole('button')).toHaveText(['Resumen', 'Ingreso', 'Ventas', 'Entradas', 'Finanzas', 'Equipo']);
   await nav.getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
-  await page.getByLabel('Nombre del titular').fill('Nombre conservado');
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+  await page.getByLabel('Nombre del comprador').fill('Nombre conservado');
   await nav.getByRole('button', { name: 'Resumen' }).click();
   await nav.getByRole('button', { name: 'Entradas', exact: true }).click();
-  await expect(page.getByLabel('Nombre del titular')).toHaveValue('Nombre conservado');
+  await expect(page.getByLabel('Nombre del comprador')).toHaveValue('Nombre conservado');
   await nav.getByRole('button', { name: 'Resumen' }).click();
   await expect(page.getByRole('heading', { name: 'Resumen de accesos' })).toBeVisible();
   expect(await page.locator('.skip-link').evaluate(el => el.matches(':focus'))).toBe(false);
@@ -152,7 +166,7 @@ test('supervisor can consult tickets without issuance or team administration', a
   await expect(nav.getByRole('button')).toHaveText(['Resumen', 'Ingreso', 'Entradas', 'Finanzas']);
   await nav.getByRole('button', { name: 'Entradas', exact: true }).click();
   await expect(page.getByRole('cell', { name: /^Persona invitada/ })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Emitir entrada', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Emitir entradas', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Anular', exact: true })).toHaveCount(0);
 });
 
@@ -179,9 +193,9 @@ test('unsaved QR blocks navigation until explicitly saved', async ({ page }) => 
   await page.goto('/events/' + eventId);
   const nav = page.getByRole('navigation', { name: 'Secciones del evento' });
   await nav.getByRole('button', { name: 'Entradas', exact: true }).click();
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+  await page.getByLabel('Nombre del comprador').fill('Persona invitada');
   await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
-  await page.getByLabel('Nombre del titular').fill('Persona invitada');
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
   await expect(page.getByRole('heading', { name: 'Entrada emitida', exact: true })).toBeVisible();
   await expect(nav.getByRole('button', { name: 'Ingreso' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Emitir otra entrada' })).toBeDisabled();
@@ -195,9 +209,9 @@ test('uncertain issuance preserves the request and blocks leaving', async ({ pag
   await page.goto('/events/' + eventId);
   const nav = page.getByRole('navigation', { name: 'Secciones del evento' });
   await nav.getByRole('button', { name: 'Entradas', exact: true }).click();
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+  await page.getByLabel('Nombre del comprador').fill('Persona invitada');
   await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
-  await page.getByLabel('Nombre del titular').fill('Persona invitada');
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
   await expect(page.getByRole('button', { name: 'Reintentar la misma emisión' })).toBeVisible();
   await expect(nav.getByRole('button', { name: 'Resumen' })).toBeDisabled();
   await expect(page.getByRole('heading', { name: 'Entrada emitida', exact: true })).toHaveCount(0);
@@ -216,11 +230,11 @@ test('mobile navigation and ticket tools fit the viewport', async ({ page }) => 
   await fixture(page, 'owner');
   await page.goto('/events/' + eventId);
   await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
-  await expect(page.getByLabel('Nombre del titular')).toBeVisible();
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+  await expect(page.getByLabel('Nombre del comprador')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Listado', exact: true })).toBeEnabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  await expect(page.getByRole('button', { name: 'Emitir entrada', exact: true })).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('button', { name: 'Emitir entradas', exact: true })).toHaveAttribute('aria-current', 'page');
   await page.screenshot({ path: 'test-results/access-mobile.png', fullPage: true, animations: 'disabled' });
 });
 
@@ -239,7 +253,7 @@ test('bundle shows separate amounts and requires confirmed payment', async ({ pa
   const writes = await fixture(page, 'owner', { priced: true });
   await page.goto('/events/' + eventId);
   await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
   const breakdown = page.locator('.price-breakdown');
   await expect(breakdown).toContainText('Concierto');
   await expect(breakdown).toContainText('10');
@@ -252,12 +266,12 @@ test('bundle shows separate amounts and requires confirmed payment', async ({ pa
   ]);
   await expect(page.getByRole('combobox', { name: 'Origen', exact: true })).toHaveValue('sinpe');
   await expect(page.getByRole('option', { name: 'Cortesía / acreditación' })).toHaveAttribute('disabled', '');
-  await page.getByLabel('Nombre del titular').fill('Compra con transporte');
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByLabel('Nombre del comprador').fill('Compra con transporte');
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   expect(writes).toEqual([]);
   await expect(page.getByLabel('Referencia de pago')).toHaveCount(0);
-  await page.getByLabel('Verifiqué el pago antes de emitir esta entrada').check();
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByLabel('Pago verificado').check();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Entrada emitida', exact: true })).toBeVisible();
   expect(writes).toEqual(['issue']);
 });
@@ -266,15 +280,15 @@ test('price editor supports defaults and independent transportation prices', asy
   const writes = await fixture(page, 'owner', { priced: true });
   await page.goto('/events/' + eventId);
   await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Tipos de entrada', exact: true }).click();
-  await page.getByRole('button', { name: 'Agregar tarifas Santos Rock' }).click();
+  await page.getByRole('button', { name: 'Tipos y precios', exact: true }).click();
+  await page.getByRole('button', { name: 'Agregar tipos sugeridos' }).click();
   await expect(page.getByText('7 tipos agregados.', { exact: false })).toBeVisible();
   await page.getByRole('button', { name: 'Editar Fase 1 + transporte' }).click();
-  await expect(page.getByLabel('Precio del concierto (CRC)')).toHaveValue('10000');
-  await expect(page.getByLabel('Transporte incluido (CRC)')).toHaveValue('7500');
-  await page.getByLabel('Precio del concierto (CRC)').fill('13500');
-  await page.getByRole('button', { name: 'Guardar tarifa' }).click();
-  await expect(page.getByText('Tarifa guardada.', { exact: false })).toBeVisible();
+  await expect(page.getByLabel('Precio de la entrada (CRC)')).toHaveValue('10000');
+  await expect(page.getByLabel('Precio del transporte (CRC)')).toHaveValue('7500');
+  await page.getByLabel('Precio de la entrada (CRC)').fill('13500');
+  await page.getByRole('button', { name: 'Guardar cambios' }).click();
+  await expect(page.getByText('Cambios guardados.', { exact: false })).toBeVisible();
   expect(writes).toEqual(['defaults', 'price']);
 });
 
@@ -337,7 +351,7 @@ test('financial panel fits mobile and distinguishes an empty event', async ({ pa
   await page.screenshot({ path: 'test-results/finances-mobile.png', fullPage: true, animations: 'disabled' });
   state.emptyFinance = true;
   await page.getByRole('region', { name: 'Finanzas del evento' }).getByRole('button', { name: 'Actualizar', exact: true }).click();
-  await expect(page.getByText('No hay entradas con estos filtros.', { exact: true })).toBeVisible();
+  await expect(page.getByText('No hay movimientos con estos filtros.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Exportar CSV' })).toBeDisabled();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
@@ -379,18 +393,18 @@ test('supervisor has no event deletion control', async ({ page }) => {
 
 async function openDoor(page: Page) {
   await page.goto('/events/' + eventId);
-  await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Venta en puerta', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Entrada', exact: true })).toHaveValue('door');
+  await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Ventas', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Qué va a vender', exact: true })).toHaveValue('door');
 }
 
 test('door cash sale offers no transport, calculates change and protects the QR', async ({ page }) => {
   await fixture(page, 'owner', { door: true }); await openDoor(page);
   await expect(page.getByLabel(/^Agregar transporte/)).toHaveCount(0);
   await expect(page.getByRole('option', { name: /^Fase 1 \+ transporte/ })).toHaveCount(0);
-  await page.getByLabel('Nombre del titular').fill('Venta en puerta');
+  await page.getByLabel('Nombre del comprador').fill('Ventas');
   await page.getByLabel('Efectivo recibido (CRC)').fill('20000');
   await expect(page.locator('.door-change')).toContainText(new Intl.NumberFormat('es-CR', { style: 'currency', currency: 'CRC' }).format(4000));
-  await page.getByLabel('Verifiqué y recibí el pago').check();
+  await page.getByLabel('Pago recibido').check();
   const request = page.waitForRequest(r => r.url().endsWith('/rpc/issue_ticket_purchases'));
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
   const body = (await request).postDataJSON();
@@ -402,8 +416,8 @@ test('door cash sale offers no transport, calculates change and protects the QR'
   await expect(nav.getByRole('button', { name: 'Resumen' })).toBeDisabled();
   await page.getByLabel('Confirmo que guardé o entregué el QR').check();
   await page.getByRole('button', { name: 'Siguiente venta' }).click();
-  await expect(page.getByLabel('Nombre del titular')).toHaveValue('');
-  await expect(page.getByLabel('Verifiqué y recibí el pago')).not.toBeChecked();
+  await expect(page.getByLabel('Nombre del comprador')).toHaveValue('');
+  await expect(page.getByLabel('Pago recibido')).not.toBeChecked();
 });
 
 test('door SINPE requires payment confirmation without a reference and excludes free types', async ({ page }) => {
@@ -411,8 +425,8 @@ test('door SINPE requires payment confirmation without a reference and excludes 
   await expect(page.getByRole('option', { name: /^Staff/ })).toHaveCount(0);
   await page.getByRole('combobox', { name: 'Medio de pago', exact: true }).selectOption('sinpe');
   await expect(page.getByLabel('Efectivo recibido (CRC)')).toHaveCount(0);
-  await page.getByLabel('Nombre del titular').fill('Compra SINPE');
-  await page.getByLabel('Verifiqué y recibí el pago').check();
+  await page.getByLabel('Nombre del comprador').fill('Compra SINPE');
+  await page.getByLabel('Pago recibido').check();
   await expect(page.getByLabel('Referencia de pago')).toHaveCount(0);
   const request = page.waitForRequest(r => r.url().endsWith('/rpc/issue_ticket_purchases'));
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
@@ -422,9 +436,9 @@ test('door SINPE requires payment confirmation without a reference and excludes 
 
 test('uncertain door sale retries the same request without asking for payment again', async ({ page }) => {
   await fixture(page, 'owner', { door: true, uncertainDoor: true }); await openDoor(page);
-  await page.getByLabel('Nombre del titular').fill('Venta pendiente');
+  await page.getByLabel('Nombre del comprador').fill('Venta pendiente');
   await page.getByLabel('Efectivo recibido (CRC)').fill('20000');
-  await page.getByLabel('Verifiqué y recibí el pago').check();
+  await page.getByLabel('Pago recibido').check();
   const first = page.waitForRequest(r => r.url().endsWith('/rpc/issue_ticket_purchases'));
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
   const original = (await first).postDataJSON();
@@ -438,20 +452,20 @@ test('uncertain door sale retries the same request without asking for payment ag
 
 test('changed door price requires a new payment confirmation', async ({ page }) => {
   await fixture(page, 'owner', { door: true, staleDoor: true }); await openDoor(page);
-  await page.getByLabel('Nombre del titular').fill('Tarifa actualizada');
+  await page.getByLabel('Nombre del comprador').fill('Tarifa actualizada');
   await page.getByLabel('Efectivo recibido (CRC)').fill('20000');
-  await page.getByLabel('Verifiqué y recibí el pago').check();
+  await page.getByLabel('Pago recibido').check();
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
-  await expect(page.getByText('La venta no se registró.', { exact: false })).toBeVisible();
+  await expect(page.getByText('La tarifa cambió. Revise el nuevo total y confirme el pago nuevamente.', { exact: true })).toBeVisible();
   await expect(page.getByRole('definition').last()).toContainText('17');
-  await expect(page.getByLabel('Verifiqué y recibí el pago')).not.toBeChecked();
+  await expect(page.getByLabel('Pago recibido')).not.toBeChecked();
   await expect(page.getByRole('button', { name: /^Registrar venta/ })).toBeDisabled();
 });
 
 test('door sale works on mobile', async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await fixture(page, 'owner', { door: true }); await openDoor(page);
-  await page.getByLabel('Nombre del titular').fill('Venta móvil');
+  await page.getByLabel('Nombre del comprador').fill('Venta móvil');
   await page.getByLabel('Efectivo recibido (CRC)').fill('20000');
   await expect(page.getByRole('definition').last()).toContainText('16');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -461,7 +475,7 @@ test('door sale works on mobile', async ({ page }) => {
 async function openTypePrices(page: Page) {
   await page.goto('/events/' + eventId);
   await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Tipos de entrada', exact: true }).click();
+  await page.getByRole('button', { name: 'Tipos y precios', exact: true }).click();
 }
 test('unused ticket type deletion requires confirmation and refreshes the list', async ({ page }) => {
   const writes = await fixture(page, 'owner', { priced: true }); await openTypePrices(page);
@@ -472,7 +486,7 @@ test('unused ticket type deletion requires confirmation and refreshes the list',
   await expect(page.getByRole('alertdialog')).toHaveCount(0);
   await page.getByRole('button', { name: 'Eliminar Fase 1 + transporte', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar eliminación', exact: true }).click();
-  await expect(page.getByText('Tipo de entrada eliminado.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Tipo eliminado.', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Eliminar Fase 1 + transporte', exact: true })).toHaveCount(0);
   expect(writes).toEqual(['delete-type']);
 });
@@ -480,7 +494,7 @@ test('ticket type history blocks deletion and keeps the type visible', async ({ 
   await fixture(page, 'owner', { priced: true, typeInUse: true }); await openTypePrices(page);
   await page.getByRole('button', { name: 'Eliminar Fase 1 + transporte', exact: true }).click();
   await page.getByRole('button', { name: 'Confirmar eliminación', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('ya tiene entradas o importaciones');
+  await expect(page.getByRole('alert')).toContainText('ya tiene entradas, ventas o importaciones');
   await page.getByRole('alertdialog').getByRole('button', { name: 'Cancelar', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Eliminar Fase 1 + transporte', exact: true })).toBeVisible();
 });
@@ -544,18 +558,18 @@ test('CSV preview sorting preserves original row numbers and import order', asyn
 async function openIssue(page: Page) {
   await page.goto('/events/' + eventId);
   await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Entradas', exact: true }).click();
-  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
-  await page.getByLabel('Nombre del titular').fill('Titular de correo');
+  await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+  await page.getByLabel('Nombre del comprador').fill('Titular de correo');
   await page.getByLabel('Correo (opcional)', { exact: true }).fill('titular@example.com');
 }
 test('email is opt-in and auto queue displays recipient and paused status', async ({ page }) => {
   let release = () => {}; const gate = new Promise<void>(resolve => { release = resolve; });
   const writes = await fixture(page, 'owner', { mailGate: gate }); await openIssue(page);
-  const choice = page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true });
+  const choice = page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true });
   await expect(choice).not.toBeChecked(); await choice.check();
   await expect(page.getByText('Para:', { exact: false }).filter({ hasText: 'titular@example.com' })).toBeVisible();
   const posting = page.waitForRequest(r => r.method() === 'POST' && r.url().includes('queue-ticket-emails'));
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   await posting;
   await expect(page.getByRole('heading', { name: 'Entrada emitida', exact: true })).toBeVisible();
   await page.getByLabel('Confirmo que guardé el QR').check();
@@ -568,9 +582,9 @@ test('email is opt-in and auto queue displays recipient and paused status', asyn
 });
 test('email failure retries only the same mail payload after issuance', async ({ page }) => {
   const writes = await fixture(page, 'owner', { mailFailureOnce: true, mailEnabled: true }); await openIssue(page);
-  await page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true }).check();
   const first = page.waitForRequest(r => r.method() === 'POST' && r.url().includes('queue-ticket-emails'));
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   const payload = (await first).postDataJSON();
   await expect(page.locator('.email-send').getByRole('alert')).toContainText('sin emitir otra entrada');
   const second = page.waitForRequest(r => r.method() === 'POST' && r.url().includes('queue-ticket-emails'));
@@ -581,15 +595,15 @@ test('email failure retries only the same mail payload after issuance', async ({
 });
 test('email address alone does not automatically queue a message', async ({ page }) => {
   const writes = await fixture(page, 'owner'); await openIssue(page);
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Programar correo', exact: true })).toBeVisible();
   await expect(page.locator('.email-send')).toContainText('titular@example.com');
   expect(writes).toEqual(['issue']);
 });
 test('unavailable email keeps QR issuance available', async ({ page }) => {
   const writes = await fixture(page, 'owner', { mailUnavailable: true }); await openIssue(page);
-  await expect(page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true })).toBeDisabled();
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Entrada emitida', exact: true })).toBeVisible();
   await expect(page.locator('.email-send')).toContainText('Correo no disponible');
   expect(writes).toEqual(['issue']);
@@ -622,12 +636,12 @@ test('reissue shows registered recipient and can queue the new QR', async ({ pag
 
 test('mail-ux door delivery programs only after payment confirmation', async ({ page }) => {
   const writes = await fixture(page, 'owner', { door: true }); await openDoor(page);
-  await page.getByText('Agregar correo del titular', { exact: true }).click();
+  await page.getByText('Enviar por correo (opcional)', { exact: true }).click();
   await page.getByLabel('Correo (opcional)', { exact: true }).fill('titular@example.com');
-  await page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true }).check();
-  await page.getByLabel('Nombre del titular').fill('Titular de puerta');
+  await page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true }).check();
+  await page.getByLabel('Nombre del comprador').fill('Titular de puerta');
   await page.getByLabel('Efectivo recibido (CRC)').fill('20000');
-  await page.getByRole('checkbox', { name: 'Verifiqué y recibí el pago', exact: true }).check();
+  await page.getByRole('checkbox', { name: 'Pago recibido', exact: true }).check();
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
   await expect(page.getByRole('heading', { name: 'Venta registrada' })).toBeVisible();
   await expect(page.locator('.email-send')).toContainText('Pendiente');
@@ -636,8 +650,8 @@ test('mail-ux door delivery programs only after payment confirmation', async ({ 
 });
 test('mail-ux provider acceptance is not presented as confirmed delivery', async ({ page }) => {
   await fixture(page, 'owner', { mailStatus: 'submitted', mailEnabled: true }); await openIssue(page);
-  await page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true }).check();
-  await page.getByRole('button', { name: 'Emitir entrada y generar QR' }).click();
+  await page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true }).check();
+  await page.getByRole('button', { name: 'Emitir entrada', exact: true }).click();
   await expect(page.locator('.email-send')).toContainText('Aceptado por Brevo');
   await expect(page.locator('.email-send')).toContainText('La entrega en la bandeja aún no está confirmada.');
 });
@@ -688,11 +702,11 @@ test('purchase quantity creates independent QR files and queues them together fo
   await fixture(page, 'owner', { priced: true }); await openIssue(page);
   await page.getByLabel('Cantidad de entradas', { exact: true }).fill('3');
   await expect(page.getByLabel('Referencia de pago')).toHaveCount(0);
-  await page.getByLabel('Verifiqué el pago antes de emitir esta entrada').check();
-  await page.getByRole('checkbox', { name: 'Enviar por correo al emitir', exact: true }).check();
+  await page.getByLabel('Pago verificado').check();
+  await page.getByRole('checkbox', { name: 'Enviar entradas por correo', exact: true }).check();
   const purchase = page.waitForRequest(r => r.url().endsWith('/rpc/issue_ticket_purchases'));
   const queued = page.waitForRequest(r => r.method() === 'POST' && r.url().includes('queue-ticket-emails'));
-  await page.getByRole('button', { name: 'Emitir 3 entradas y generar QR' }).click();
+  await page.getByRole('button', { name: 'Emitir 3 entradas', exact: true }).click();
   const body = (await purchase).postDataJSON();
   expect(body.p_rows[0].quantity).toBe(3);
   expect(new Set(body.p_rows[0].tokens).size).toBe(3);
@@ -724,10 +738,10 @@ test('CSV preview expands quantities, preserves buyer order and blocks an oversi
 });
 test('door quantity multiplies the total and calculates change for the complete purchase', async ({ page }) => {
   await fixture(page, 'owner', { door: true }); await openDoor(page);
-  await page.getByLabel('Nombre del titular').fill('Compra de dos');
+  await page.getByLabel('Nombre del comprador').fill('Compra de dos');
   await page.getByLabel('Cantidad de entradas', { exact: true }).fill('2');
   await page.getByLabel('Efectivo recibido (CRC)').fill('50000');
-  await page.getByLabel('Verifiqué y recibí el pago').check();
+  await page.getByLabel('Pago recibido').check();
   const request = page.waitForRequest(r => r.url().endsWith('/rpc/issue_ticket_purchases'));
   await page.getByRole('button', { name: /^Registrar venta/ }).click();
   expect((await request).postDataJSON().p_rows[0].quantity).toBe(2);
@@ -737,7 +751,7 @@ test('door quantity multiplies the total and calculates change for the complete 
 
 test('changing quantity requires a new payment confirmation', async ({ page }) => {
   await fixture(page, 'owner', { priced: true }); await openIssue(page);
-  const confirmation = page.getByLabel('Verifiqué el pago antes de emitir esta entrada');
+  const confirmation = page.getByLabel('Pago verificado');
   await confirmation.check();
   await page.getByLabel('Cantidad de entradas', { exact: true }).fill('3');
   await expect(confirmation).not.toBeChecked();
@@ -826,4 +840,231 @@ test('search failure shows an error instead of fabricated zero totals', async ({
   options.listError = false;
   await page.getByRole('button', { name: 'Actualizar', exact: true }).click();
   await expect(page.getByRole('navigation', { name: 'Paginación de entradas' })).toContainText('25 entradas');
+});
+
+async function openPhysicalSale(page: Page, concept: 'merch' | 'parking') {
+ await page.goto('/events/' + eventId);
+ await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Ventas', exact: true }).click();
+ await page.getByRole('combobox', { name: 'Qué va a vender', exact: true }).selectOption(concept);
+ await expect(page.getByRole('heading', { name: 'Detalle de la venta', exact: true })).toBeVisible();
+}
+
+test('merch records money without preparing credentials, email or attendee data', async ({ page }) => {
+ const writes = await fixture(page, 'owner', { door: true, physical: true });
+ await openPhysicalSale(page, 'merch');
+ await expect(page.getByLabel('Nombre del comprador', { exact: true })).toHaveCount(0);
+ await expect(page.getByLabel('Correo (opcional)', { exact: true })).toHaveCount(0);
+ await expect(page.getByLabel('Efectivo recibido (CRC)', { exact: true })).toHaveCount(0);
+ await page.getByLabel('Cantidad', { exact: true }).fill('2');
+ await page.getByLabel('Pago recibido').check();
+ const request = page.waitForRequest(r => r.url().endsWith('/rpc/record_event_sale'));
+ await page.getByRole('button', { name: 'Registrar venta', exact: true }).click();
+ expect((await request).postDataJSON()).toMatchObject({ p_type_id: 'merch', p_quantity: 2, p_payment_method: 'cash', p_expected_price_crc: 10000 });
+ expect((await request).postDataJSON()).not.toHaveProperty('p_token');
+ await expect(page.getByRole('table', { name: 'Ventas de productos y servicios' })).toContainText('Camiseta festival');
+ await expect(page.getByRole('link', { name: /Descargar.*QR/ })).toHaveCount(0);
+ await expect(page.getByRole('checkbox', { name: /Confirmo que guardé/ })).toHaveCount(0);
+ await expect(page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Resumen', exact: true })).toBeEnabled();
+ expect(writes).toEqual(['sale']);
+ await page.setViewportSize({ width: 375, height: 812 });
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+ await page.screenshot({ path: 'test-results/non-admission-mobile.png', fullPage: true });
+});
+
+test('parking accepts only cash or SINPE and supports an audited correction', async ({ page }) => {
+ const writes = await fixture(page, 'owner', { door: true, physical: true });
+ await openPhysicalSale(page, 'parking');
+ await expect(page.getByRole('combobox', { name: 'Medio de pago', exact: true }).locator('option')).toHaveText(['Efectivo','SINPE']);
+ await page.getByRole('combobox', { name: 'Medio de pago', exact: true }).selectOption('sinpe');
+ await page.getByLabel('Cantidad', { exact: true }).fill('3');
+ await page.getByLabel('Pago recibido').check();
+ const request = page.waitForRequest(r => r.url().endsWith('/rpc/record_event_sale'));
+ await page.getByRole('button', { name: 'Registrar venta', exact: true }).click();
+ expect((await request).postDataJSON()).toMatchObject({ p_type_id: 'parking', p_quantity: 3, p_payment_method: 'sinpe', p_expected_price_crc: 3000 });
+ await page.getByRole('button', { name: 'Anular venta Parqueo', exact: true }).click();
+ await page.getByLabel('Motivo', { exact: true }).fill('Registro duplicado de parqueo');
+ await page.getByRole('button', { name: 'Confirmar anulación', exact: true }).click();
+ await expect(page.getByRole('table', { name: 'Ventas de productos y servicios' })).toContainText('Anulado');
+ expect(writes).toEqual(['sale','void-sale']);
+});
+
+test('uncertain physical sale retries the same request and keeps navigation protected', async ({ page }) => {
+ await fixture(page, 'owner', { door: true, physical: true, uncertainSale: true });
+ await openPhysicalSale(page, 'merch');
+ await page.getByLabel('Pago recibido').check();
+ const first = page.waitForRequest(r => r.url().endsWith('/rpc/record_event_sale'));
+ await page.getByRole('button', { name: 'Registrar venta', exact: true }).click();
+ const body = (await first).postDataJSON();
+ await expect(page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Resumen', exact: true })).toBeDisabled();
+ const retry = page.waitForRequest(r => r.url().endsWith('/rpc/record_event_sale'));
+ await page.getByRole('button', { name: 'Reintentar la misma venta', exact: true }).click();
+ expect((await retry).postDataJSON()).toEqual(body);
+ await expect(page.getByRole('table', { name: 'Ventas de productos y servicios' }).locator('tbody tr')).toHaveCount(1);
+});
+
+test('physical concepts are excluded from QR issuance and CSV options', async ({ page }) => {
+ await fixture(page, 'owner', { physical: true }); await openTicketList(page);
+ await page.getByRole('button', { name: 'Emitir entradas', exact: true }).click();
+ await expect(page.getByRole('option', { name: /Camiseta festival|Parqueo/ })).toHaveCount(0);
+ await page.getByRole('button', { name: 'Importar CSV', exact: true }).click();
+ await expect(page.getByRole('option', { name: /Camiseta festival|Parqueo/ })).toHaveCount(0);
+});
+
+test('price editor offers merch without capacity, zone or transport fields', async ({ page }) => {
+ await fixture(page, 'owner'); await openTicketList(page);
+ await page.getByRole('button', { name: 'Tipos y precios', exact: true }).click();
+ await page.getByRole('button', { name: 'Nuevo tipo', exact: true }).click();
+ await page.getByRole('combobox', { name: 'Tipo de registro', exact: true }).selectOption('merch');
+ await page.getByLabel('Nombre', { exact: true }).fill('Camiseta festival');
+ await page.getByLabel('Precio unitario (CRC)', { exact: true }).fill('10000');
+ await expect(page.getByLabel('Cupo (opcional)', { exact: true })).toHaveCount(0);
+ await expect(page.getByLabel('Precio del transporte (CRC)', { exact: true })).toHaveCount(0);
+ await expect(page.getByLabel('Zona de acceso', { exact: true })).toHaveCount(0);
+ const query = page.waitForRequest(r => r.url().endsWith('/rpc/save_ticket_type_prices'));
+ await page.getByRole('button', { name: 'Crear tipo', exact: true }).click();
+ expect((await query).postDataJSON()).toMatchObject({ p_category: 'merch', p_price_crc: 10000, p_transport_price_crc: 0, p_capacity: null, p_access_zone: 'physical' });
+});
+
+test('finance separates merch and parking from attendee counts, including physical-only filters', async ({ page }) => {
+ await fixture(page, 'supervisor', { physical: true, emptyFinance: true });
+ await page.goto('/events/' + eventId);
+ await page.getByRole('navigation', { name: 'Secciones del evento' }).getByRole('button', { name: 'Finanzas', exact: true }).click();
+ const metrics = page.locator('.finance-metrics');
+ await expect(metrics.locator('div').filter({ hasText: /^Merch/ }).locator('dd')).toContainText('20');
+ await expect(metrics.locator('div').filter({ hasText: /^Parqueo/ }).locator('dd')).toContainText('6');
+ await expect(metrics.locator('div').filter({ hasText: 'Entradas vendidas' }).locator('dd')).toHaveText('0');
+ await expect(page.getByText('No hay movimientos con estos filtros.', { exact: true })).toHaveCount(0);
+ await page.setViewportSize({ width: 375, height: 812 });
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('type confirmation waits for the server and pauses its expiry while being read', async ({ page }) => {
+ await page.clock.install();
+ await fixture(page, 'owner'); await openTypePrices(page);
+ await page.getByRole('button', { name: 'Nuevo tipo', exact: true }).click();
+ await page.getByRole('combobox', { name: 'Tipo de registro', exact: true }).selectOption('parking');
+ await page.getByLabel('Nombre', { exact: true }).fill('Parqueo diario');
+ await page.getByLabel('Precio unitario (CRC)', { exact: true }).fill('3000');
+ let release = () => {}; const gate = new Promise<void>(resolve => { release = resolve; });
+ await page.route('**/rpc/save_ticket_type_prices', async route => { await gate; await route.fulfill({ contentType: 'application/json', body: JSON.stringify('parking-new') }); });
+ await page.getByRole('button', { name: 'Crear tipo', exact: true }).click();
+ const notifications = page.getByRole('status', { name: 'Notificaciones', exact: true });
+ await expect(notifications).not.toContainText('creado');
+ await expect(page.getByRole('button', { name: 'Guardando…', exact: true })).toBeDisabled();
+ release();
+ await expect(notifications).toContainText('Tipo «Parqueo diario» creado.');
+ await expect(page.getByRole('form', { name: 'Crear tipo', exact: true })).toHaveCount(0);
+ await page.screenshot({ path: 'test-results/type-toast-desktop.png' });
+ await notifications.locator('.app-toast').hover();
+ await page.clock.fastForward(12000);
+ await expect(notifications.locator('.app-toast')).toHaveCount(1);
+ await page.mouse.move(0, 0);
+ await page.clock.fastForward(8100);
+ await expect(notifications.locator('.app-toast')).toHaveCount(0);
+});
+
+test('duplicate type keeps the draft, identifies the field and never shows success', async ({ page }) => {
+ await fixture(page, 'owner'); await openTypePrices(page);
+ await page.getByRole('button', { name: 'Nuevo tipo', exact: true }).click();
+ await page.getByLabel('Nombre', { exact: true }).fill('General');
+ await page.getByLabel('Precio de la entrada (CRC)', { exact: true }).fill('10000');
+ await page.route('**/rpc/save_ticket_type_prices', route => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ code: '23505', message: 'duplicate' }) }));
+ await page.getByRole('button', { name: 'Crear tipo', exact: true }).click();
+ const name = page.getByLabel('Nombre', { exact: true });
+ await expect(name).toHaveValue('General');
+ await expect(name).toHaveAttribute('aria-invalid', 'true');
+ await expect(name).toBeFocused();
+ await expect(page.getByRole('alert')).toContainText('Ya existe un tipo con ese nombre');
+ await expect(page.getByRole('status', { name: 'Notificaciones', exact: true }).locator('.app-toast')).toHaveCount(0);
+ await name.fill('General preventa');
+ await expect(name).not.toHaveAttribute('aria-invalid', 'true');
+});
+
+test('type drafts survive section changes and access options remain optional', async ({ page }) => {
+ await fixture(page, 'owner'); await openTypePrices(page);
+ await page.getByRole('button', { name: 'Nuevo tipo', exact: true }).click();
+ await page.getByLabel('Nombre', { exact: true }).fill('General nueva');
+ await page.getByLabel('Precio de la entrada (CRC)', { exact: true }).fill('10000');
+ await expect(page.getByLabel('Precio del transporte (CRC)', { exact: true })).toHaveCount(0);
+ await page.getByLabel('Incluye transporte', { exact: true }).check();
+ await page.getByLabel('Precio del transporte (CRC)', { exact: true }).fill('7500');
+ await expect(page.locator('.type-price-preview')).toContainText(new Intl.NumberFormat('es-CR', { style: 'currency', currency: 'CRC' }).format(17500));
+ await page.getByRole('button', { name: 'Listado', exact: true }).click();
+ await page.getByRole('button', { name: 'Tipos y precios', exact: true }).click();
+ await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue('General nueva');
+ await expect(page.getByLabel('Precio del transporte (CRC)', { exact: true })).toHaveValue('7500');
+ await page.setViewportSize({ width: 375, height: 812 });
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+ await page.screenshot({ path: 'test-results/type-editor-ux-mobile.png', fullPage: true });
+ await page.getByRole('button', { name: 'Cancelar', exact: true }).click();
+ await expect(page.getByRole('form', { name: 'Crear tipo', exact: true })).toHaveCount(0);
+});
+
+test('sales have a concise action and an accessible success notice while receipt stays available', async ({ page }) => {
+ await fixture(page, 'owner', { physical: true, door: true }); await openPhysicalSale(page, 'merch');
+ await expect(page.getByRole('button', { name: 'Registrar venta', exact: true })).toBeVisible();
+ await expect(page.getByText(/sin QR/i)).toHaveCount(0);
+ await page.getByLabel('Cantidad', { exact: true }).fill('2');
+ await page.getByLabel('Pago recibido', { exact: true }).check();
+ await page.getByRole('button', { name: 'Registrar venta', exact: true }).click();
+ const notifications = page.getByRole('status', { name: 'Notificaciones', exact: true });
+ await expect(notifications).toHaveAttribute('aria-live', 'polite');
+ await expect(notifications).toContainText('Venta registrada.');
+ await expect(page.getByLabel('Cantidad', { exact: true })).toBeFocused();
+ await notifications.getByRole('button', { name: 'Cerrar notificación', exact: true }).focus();
+ await page.keyboard.press('Enter');
+ await expect(notifications.locator('.app-toast')).toHaveCount(0);
+ await expect(page.getByRole('heading', { name: 'Última venta registrada', exact: true })).toBeVisible();
+ await expect(page.locator('.sale-receipt')).toContainText('2 × Camiseta festival');
+ await page.setViewportSize({ width: 375, height: 812 });
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+ await page.screenshot({ path: 'test-results/sales-ux-mobile.png', fullPage: true });
+});
+
+
+test('external reader scans continuously without clicking and remembers its mode', async ({ page }) => {
+ const writes = await fixture(page, 'scanner'); await page.goto('/events/' + eventId);
+ await page.getByRole('button', { name: 'Lector externo', exact: true }).click();
+ const input = page.getByLabel('Código de la entrada', { exact: true });
+ await expect(input).toBeFocused(); await expect(input).toHaveAttribute('inputmode', 'none');
+ const token = 'sra1_' + 'a'.repeat(43);
+ await page.keyboard.type(token); await page.keyboard.press('Enter');
+ await expect(page.getByRole('heading', { name: 'Ingreso autorizado', exact: true })).toBeVisible();
+ await expect(input).toHaveValue(''); await expect(input).toBeFocused();
+ await expect(page.getByRole('button', { name: 'Siguiente lectura' })).toHaveCount(0);
+ await page.keyboard.type(token);
+ await expect(page.getByRole('heading', { name: 'Entrada ya utilizada', exact: true })).toBeVisible();
+ await expect(input).toBeFocused(); expect(writes).toEqual(['redeem', 'redeem']);
+ await page.reload(); await expect(page.getByRole('button', { name: 'Lector externo', exact: true })).toHaveAttribute('aria-pressed', 'true'); await expect(input).toBeFocused();
+ await page.setViewportSize({ width: 375, height: 812 });
+ expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+ await page.screenshot({ path: 'test-results/external-reader-mobile.png', fullPage: true });
+});
+
+test('external reader recovers from an invalid code without another click', async ({ page }) => {
+ const writes = await fixture(page, 'scanner'); await page.goto('/events/' + eventId);
+ await page.getByRole('button', { name: 'Lector externo', exact: true }).click();
+ await page.keyboard.type('invalid'); await page.keyboard.press('Enter');
+ await expect(page.getByRole('heading', { name: 'Código no válido', exact: true })).toBeVisible();
+ await expect(page.getByLabel('Código de la entrada', { exact: true })).toBeFocused();
+ await page.keyboard.type('sra1_' + 'a'.repeat(43)); await page.keyboard.press('Tab');
+ await expect(page.getByRole('heading', { name: 'Ingreso autorizado', exact: true })).toBeVisible(); expect(writes).toEqual(['redeem']);
+});
+
+test('external reader blocks new scans on an uncertain response and retries the same request', async ({ page }) => {
+ await fixture(page, 'scanner'); let attempts: unknown[] = [];
+ await page.route('**/rest/v1/rpc/redeem_ticket', async route => {
+   attempts.push(route.request().postDataJSON());
+   if (attempts.length === 1) return route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: '503' }) });
+   return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result: 'accepted', type_name: 'General', access_zone: 'General' }) });
+ });
+ await page.goto('/events/' + eventId); await page.getByRole('button', { name: 'Lector externo', exact: true }).click();
+ await page.keyboard.type('sra1_' + 'a'.repeat(43)); await page.keyboard.press('Enter');
+ await expect(page.getByRole('alert')).toContainText('No se pudo confirmar');
+ await expect(page.getByLabel('Código de la entrada', { exact: true })).toHaveAttribute('readonly', '');
+ await page.keyboard.type('sra1_' + 'b'.repeat(43)); await page.keyboard.press('Enter'); expect(attempts).toHaveLength(1);
+ await page.getByRole('button', { name: 'Reintentar la misma lectura', exact: true }).click();
+ await expect(page.getByRole('heading', { name: 'Ingreso autorizado', exact: true })).toBeVisible();
+ expect(attempts).toHaveLength(2); expect(attempts[1]).toEqual(attempts[0]);
+ await expect(page.getByLabel('Código de la entrada', { exact: true })).toBeFocused();
 });

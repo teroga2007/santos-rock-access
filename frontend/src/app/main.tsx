@@ -1,3 +1,4 @@
+import { ToastProvider } from '../components/ToastProvider';
 import { lazy, Suspense, useEffect, useState, type FormEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { Session } from '@supabase/supabase-js';
@@ -152,4 +153,4 @@ function App() {
     <footer><span>© {new Date().getFullYear()} SANTOS ROCK</span><a href="https://santosrock.com/" target="_blank" rel="noreferrer">santosrock.com ↗</a></footer>
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(<ToastProvider><App/></ToastProvider>);

@@ -8,7 +8,7 @@ export function useDebouncedSearch(query: string) {
 }
 
 export function ListPagination({ page, pageSize, total, totalAll, noun, disabled, onPageChange, onPageSizeChange, extra }: {
-  page: number; pageSize: number; total: number; totalAll: number; noun: 'entradas' | 'correos'; disabled: boolean;
+  page: number; pageSize: number; total: number; totalAll: number; noun: 'entradas' | 'correos' | 'ventas'; disabled: boolean;
   onPageChange: (page: number) => void; onPageSizeChange: (size: number) => void; extra?: string;
 }) {
   const pages = Math.ceil(total / pageSize);
@@ -23,7 +23,7 @@ export function ListPagination({ page, pageSize, total, totalAll, noun, disabled
     if (!disabled && Number.isInteger(value) && value >= 1 && value <= pages) onPageChange(value - 1);
   }
   return <nav className="list-pagination" aria-label={`Paginación de ${noun}`}>
-    <p className="list-count" role="status" aria-live="polite">{first}–{last} de <strong>{total} {total === 1 ? noun === 'entradas' ? 'entrada' : 'correo' : noun}</strong>{totalAll !== total && ` · ${totalAll} en total`}{extra && ` · ${extra}`}</p>
+    <p className="list-count" role="status" aria-live="polite">{first}–{last} de <strong>{total} {total === 1 ? noun === 'entradas' ? 'entrada' : noun === 'ventas' ? 'venta' : 'correo' : noun}</strong>{totalAll !== total && ` · ${totalAll} en total`}{extra && ` · ${extra}`}</p>
     <div className="pagination-options"><label>Por página<select aria-label="Por página" value={pageSize} disabled={disabled} onChange={e => onPageSizeChange(Number(e.target.value))}>{[20, 50, 100].map(size => <option key={size} value={size}>{size}</option>)}</select></label><span>Página {total ? page + 1 : 0} de {pages}</span></div>
     <div className="pagination-pages">
       <button className="btn quiet" aria-label="Primera página" title="Primera página" disabled={disabled || page === 0 || !pages} onClick={() => onPageChange(0)}><ChevronsLeft size={18}/></button>

@@ -95,3 +95,12 @@ Reservar al menos un QR sin usar para cada caso que lo necesite.
 - [ ] CSV con cantidades 2 y 3: 2 compradores, 5 entradas; si comparten correo, se programa un único mensaje.
 - [ ] Venta en puerta por 2: verificar cobro/vuelto por ambas y ausencia de transporte.
 - [ ] Una cantidad que supera el cupo no crea entradas parciales. Reintentar una confirmación incierta no duplica la compra.
+
+## Merch y parqueo sin QR
+
+- [ ] Crear Camiseta como Merch y Parqueo como Parqueo, cada uno con su precio. No aparecen cupo, transporte ni zona para estos conceptos.
+- [ ] Registrar dos camisetas en efectivo y tres unidades de parqueo por SINPE. No se pide titular, correo ni QR.
+- [ ] Verificar que se conserva el mismo total de asistentes, entradas e ingresos del concierto.
+- [ ] Confirmar que Finanzas suma las unidades e importes en Merch y Parqueo, separados de concierto y transporte; revisar efectivo/SINPE y exportación CSV.
+- [ ] Estos conceptos no aparecen al emitir o importar entradas con QR.
+- [ ] Anular un registro con motivo: conservar el historial y descontar su importe financiero sin afectar entradas.
